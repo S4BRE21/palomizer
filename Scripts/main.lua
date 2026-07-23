@@ -169,7 +169,8 @@ local function remember_nonce(nonce)
     _pending_nonces[tostring(nonce)] = true
     local n = 0
     for _ in pairs(_pending_nonces) do n = n + 1 end
-    if n > 8 then
+    -- FIX: Increased from 8 to 16 for high-latency networks
+    if n > 16 then
         -- drop oldest
         _pending_nonces = { [tostring(nonce)] = true }
     end
@@ -411,12 +412,12 @@ local function wait_cpp_verify(seed, key)
             pcall(function() os.remove(bridge_path("kit_verify_fail.txt")) end)
             -- bad verify, can retry
             _synced = false
-            _req_attempts = 0
+            -- FIX: Do NOT reset _req_attempts on verify failure; only increment on new request
             _pending_nonce = nil
             _pending_nonces = {}
             _req_armed = false
             finish_wait()
-            log("KIT cpp verify FAIL seed=" .. tostring(seed) .. " (will allow re-REQ)")
+            log("KIT cpp verify FAIL seed=" .. tostring(seed) .. " (will allow re-REQ attempt=" .. tostring(_req_attempts) .. ")")
             arm_client()
             return
         end
@@ -424,12 +425,12 @@ local function wait_cpp_verify(seed, key)
             ExecuteWithDelay(VERIFY_POLL_MS, poll)
         else
             _synced = false
-            _req_attempts = 0
+            -- FIX: Do NOT reset _req_attempts on timeout; preserve the attempt counter
             _pending_nonce = nil
             _pending_nonces = {}
             _req_armed = false
             finish_wait()
-            log("KIT cpp verify timeout seed=" .. tostring(seed) .. " (will allow re-REQ)")
+            log("KIT cpp verify timeout seed=" .. tostring(seed) .. " (will allow re-REQ attempt=" .. tostring(_req_attempts) .. ")")
             arm_client()
         end
     end
@@ -523,7 +524,8 @@ on_packet = function(pkt, via, raw)
         return
     end
     if pkt.kind == "kit" then
-        if is_host() and _role ~= "client" then
+        -- FIX: Corrected logic - only ignore if truly a host (client should process all kits)
+        if is_host() then
             log("KIT echo seed=" .. tostring(pkt.seed) .. " (host ignore)")
             return
         end
@@ -546,7 +548,7 @@ on_packet = function(pkt, via, raw)
             log("KIT via " .. via .. " seed=" .. tostring(pkt.seed) .. " (busy verify " .. tostring(_verify_key) .. "; ignore)")
             return
         end
-        -- clear old files first or it races
+        -- FIX: Clear old files BEFORE setting _verify_waiting flag to prevent race condition
         pcall(function() os.remove(bridge_path("kit_verify_ok.txt")) end)
         pcall(function() os.remove(bridge_path("kit_verify_fail.txt")) end)
         _verify_waiting = true
@@ -563,7 +565,7 @@ on_packet = function(pkt, via, raw)
 end
 
 arm_client = function()
-    if is_host() and _role ~= "client" then return end
+    if is_host() then return end
     if _synced or _req_armed then return end
     if _req_attempts >= REQ_MAX then
         log("REQ max reached (" .. tostring(REQ_MAX) .. ")")
@@ -602,7 +604,7 @@ end
 
 -- arm on join; retries handled by KIT wait timeout
 local function reset_and_req(reason)
-    if is_host() and _role ~= "client" then return end
+    if is_host() then return end
     if _synced then return end
     if _req_attempts > 0 or _pending_nonce or _req_armed or _verify_waiting then
         log("resync skip " .. tostring(reason) .. " (REQ already in flight/done)")
